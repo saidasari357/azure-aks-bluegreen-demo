@@ -1,0 +1,115 @@
+name: Build, Scan, Deploy (Blue-Green AKS)
+
+on:
+  push:
+    branches:
+      - main
+
+jobs:
+  build-scan-deploy:
+    runs-on: ubuntu-latest
+
+    env:
+      ACR_LOGIN_SERVER: ${{ secrets.ACR_LOGIN_SERVER }}
+      AKS_RESOURCE_GROUP: ${{ secrets.AKS_RESOURCE_GROUP }}
+      AKS_CLUSTER_NAME: ${{ secrets.AKS_CLUSTER_NAME }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set image tag (use short SHA)
+        id: vars
+        run: echo "TAG=${GITHUB_SHA::7}" >> $GITHUB_OUTPUT
+
+      - name: Login to ACR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ secrets.ACR_LOGIN_SERVER }}
+          username: ${{ secrets.ACR_USERNAME }}
+          password: ${{ secrets.ACR_PASSWORD }}
+
+      - name: Build frontend image
+        run: |
+          docker build -t $ACR_LOGIN_SERVER/frontend:${{ steps.vars.outputs.TAG }} ./frontend
+
+      - name: Build backend image
+        run: |
+          docker build -t $ACR_LOGIN_SERVER/backend:${{ steps.vars.outputs.TAG }} ./backend
+
+      - name: Trivy scan frontend
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: ${{ env.ACR_LOGIN_SERVER }}/frontend:${{ steps.vars.outputs.TAG }}
+          format: 'table'
+          exit-code: '1'
+          ignore-unfixed: true
+
+      - name: Trivy scan backend
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: ${{ env.ACR_LOGIN_SERVER }}/backend:${{ steps.vars.outputs.TAG }}
+          format: 'table'
+          exit-code: '1'
+          ignore-unfixed: true
+
+      - name: Push frontend image
+        run: |
+          docker push $ACR_LOGIN_SERVER/frontend:${{ steps.vars.outputs.TAG }}
+
+      - name: Push backend image
+        run: |
+          docker push $ACR_LOGIN_SERVER/backend:${{ steps.vars.outputs.TAG }}
+
+      - name: Azure login
+        uses: azure/login@v2
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS }}
+
+      - name: Get AKS context
+        uses: azure/aks-set-context@v4
+        with:
+          resource-group: ${{ env.AKS_RESOURCE_GROUP }}
+          cluster-name: ${{ env.AKS_CLUSTER_NAME }}
+
+      - name: Install kubectl
+        uses: azure/setup-kubectl@v4
+
+      # 1. Apply namespace and services (idempotent)
+      - name: Apply namespace and services
+        run: |
+          kubectl apply -f k8s/namespace.yaml
+          kubectl apply -f k8s/services.yaml
+
+      # 2. Deploy GREEN version with new images
+      - name: Deploy green backend
+        run: |
+          sed "s|backend:green|backend:${{ steps.vars.outputs.TAG }}|g" k8s/backend-green.yaml | kubectl apply -f -
+
+      - name: Deploy green frontend
+        run: |
+          sed "s|frontend:green|frontend:${{ steps.vars.outputs.TAG }}|g" k8s/frontend-green.yaml | kubectl apply -f -
+
+      # 3. Wait for GREEN to be ready
+      - name: Wait for green deployments
+        run: |
+          kubectl rollout status deployment/backend-green -n bluegreen-demo --timeout=120s
+          kubectl rollout status deployment/frontend-green -n bluegreen-demo --timeout=120s
+
+      # 4. Simple health check on green frontend (inside cluster)
+      - name: Test green frontend (k8s exec)
+        run: |
+          kubectl run tmp-curl -n bluegreen-demo --image=curlimages/curl:8.10.1 -i --tty --rm --restart=Never -- \
+            curl -s http://frontend-green:3000/ || exit 1
+
+      # 5. Switch traffic BLUE -> GREEN (no downtime)
+      - name: Switch services to green
+        run: |
+          kubectl patch service frontend-service -n bluegreen-demo -p '{"spec":{"selector":{"app":"frontend","color":"green"}}}'
+          kubectl patch service backend -n bluegreen-demo -p '{"spec":{"selector":{"app":"backend","color":"green"}}}'
+
+      # 6. OPTIONAL: Scale down blue after success
+      - name: Scale down blue deployments
+        run: |
+          kubectl scale deployment/frontend-blue -n bluegreen-demo --replicas=0 || true
+          kubectl scale deployment/backend-blue -n bluegreen-demo --replicas=0 || true

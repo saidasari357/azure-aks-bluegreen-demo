@@ -1,0 +1,30 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: frontend-blue
+  namespace: bluegreen-demo
+  labels:
+    app: frontend
+    color: blue
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: frontend
+      color: blue
+  template:
+    metadata:
+      labels:
+        app: frontend
+        color: blue
+    spec:
+      containers:
+        - name: frontend
+          image: acrbluegreensai.azurecr.io/frontend:blue
+          ports:
+            - containerPort: 3000
+          env:
+            - name: COLOR
+              value: "blue"
+            - name: BACKEND_URL
+              value: "http://backend:4000"

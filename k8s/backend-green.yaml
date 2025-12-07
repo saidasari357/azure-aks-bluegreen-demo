@@ -1,0 +1,28 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: backend-green
+  namespace: bluegreen-demo
+  labels:
+    app: backend
+    color: green
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: backend
+      color: green
+  template:
+    metadata:
+      labels:
+        app: backend
+        color: green
+    spec:
+      containers:
+        - name: backend
+          image: acrbluegreensai.azurecr.io/backend:green
+          ports:
+            - containerPort: 4000
+          env:
+            - name: COLOR
+              value: "green"

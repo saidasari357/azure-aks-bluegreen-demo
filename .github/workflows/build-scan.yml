@@ -1,0 +1,67 @@
+name: Build and Scan Docker Images (Dev branches)
+
+on:
+  push:
+    branches:
+      - dev-frontend
+      - dev-backend
+
+jobs:
+  build-and-scan:
+    runs-on: ubuntu-latest
+
+    env:
+      ACR_LOGIN_SERVER: ${{ secrets.ACR_LOGIN_SERVER }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set image tag
+        id: vars
+        run: echo "TAG=${GITHUB_SHA}" >> $GITHUB_OUTPUT
+
+      - name: Docker login to ACR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ secrets.ACR_LOGIN_SERVER }}
+          username: ${{ secrets.ACR_USERNAME }}
+          password: ${{ secrets.ACR_PASSWORD }}
+
+      - name: Build frontend image (if frontend changes)
+        if: github.ref == 'refs/heads/dev-frontend'
+        run: |
+          docker build -t $ACR_LOGIN_SERVER/frontend:${{ steps.vars.outputs.TAG }} ./frontend
+
+      - name: Build backend image (if backend changes)
+        if: github.ref == 'refs/heads/dev-backend'
+        run: |
+          docker build -t $ACR_LOGIN_SERVER/backend:${{ steps.vars.outputs.TAG }} ./backend
+
+      - name: Trivy scan frontend
+        if: github.ref == 'refs/heads/dev-frontend'
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: ${{ env.ACR_LOGIN_SERVER }}/frontend:${{ steps.vars.outputs.TAG }}
+          format: 'table'
+          exit-code: '1'
+          ignore-unfixed: true
+
+      - name: Trivy scan backend
+        if: github.ref == 'refs/heads/dev-backend'
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: ${{ env.ACR_LOGIN_SERVER }}/backend:${{ steps.vars.outputs.TAG }}
+          format: 'table'
+          exit-code: '1'
+          ignore-unfixed: true
+
+      - name: Push frontend image
+        if: github.ref == 'refs/heads/dev-frontend'
+        run: |
+          docker push $ACR_LOGIN_SERVER/frontend:${{ steps.vars.outputs.TAG }}
+
+      - name: Push backend image
+        if: github.ref == 'refs/heads/dev-backend'
+        run: |
+          docker push $ACR_LOGIN_SERVER/backend:${{ steps.vars.outputs.TAG }}
